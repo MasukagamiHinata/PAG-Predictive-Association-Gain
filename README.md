@@ -4,6 +4,8 @@ PAG tests whether the expression of a source gene (e.g. a transcription factor) 
 For each candidate, a flexible source response (linear, non-linear and cell-type/time context terms) is fitted by hierarchical ridge regression after adjusting for depth, cell type and time, and is scored on held-out samples in sequential order.
 The per-sample scores give a one-sided t statistic with empirical-Bayes variance moderation across candidates, a leave-one-sample-out effect size, and a decomposition of the fitted response into linear, non-linear and context parts.
 
+See [METHODS.md](METHODS.md) for the statistical specification.
+
 ## Installation
 
 ```bash
