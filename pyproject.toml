@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pag"
+version = "0.1.0"
+description = "Predictive Association Gain: source-to-target association tests for multi-sample single-cell counts"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = ["numpy", "scipy>=1.11"]
+
+[project.optional-dependencies]
+anndata = ["anndata", "pandas"]
+
+[tool.setuptools]
+packages = ["pag"]
