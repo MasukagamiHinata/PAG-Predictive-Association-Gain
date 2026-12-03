@@ -103,5 +103,30 @@ def test_anndata(data):
     direct = run_pag(dict(data, counts=C, cand=np.arange(1, 241)))
     assert max(maxdiff(direct[k], tested[k].to_numpy()) for k in ["T", "p", "r_proj", "psi", "r2", "dir_corr"]) == 0.0
 
-    with pytest.raises(ValueError):
-        run_pag_anndata(adata, "src", "sample", celltype_key="ct")
+    for keys in (dict(celltype_key="ct"), dict(time_key="time")):
+        part = run_pag_anndata(adata, "src", "sample", gene_chunk=64, **keys).drop(index=zero)
+        fr = part[["frac_lin", "frac_nonlin", "frac_context"]].to_numpy()
+        assert np.isfinite(fr).all() and np.allclose(fr.sum(1), 1.0)
+
+
+@pytest.mark.parametrize("drop", ["t_obs", "celltype"])
+def test_partial_state(data, drop):
+    part = {k: v for k, v in data.items() if k != drop}
+    o = run_pag(part)
+    fr = np.column_stack([o["frac_lin"], o["frac_nonlin"], o["frac_context"]])
+    assert np.isfinite(o["T"]).all() and np.isfinite(fr).all() and np.allclose(fr.sum(1), 1.0)
+    assert np.mean(o["frac_context"]) > 0
+
+
+def test_no_state_keys_equals_state_false(data):
+    bare = {k: v for k, v in data.items() if k not in ("t_obs", "celltype")}
+    a, b = run_pag(bare), run_pag(data, state=False)
+    assert max(maxdiff(a[k], b[k]) for k in KEYS) == 0.0
+
+
+def test_robust_depth_cell_chunk(data):
+    C = data["counts"]
+    ref = robust_depth(C, 0, cell_chunk=None)
+    assert np.array_equal(ref, robust_depth(C, 0))
+    for M in (C, sp.csr_matrix(C)):
+        assert np.max(np.abs(robust_depth(M, 0, cell_chunk=64) - ref) / ref) < 1e-12

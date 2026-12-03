@@ -14,13 +14,15 @@ def _col(C, j):
     return C[:, [j]].toarray().ravel() if sparse.issparse(C) else C[:, j]
 
 
-def robust_depth(C, src, n_iter=8, max_genes=3000):
+def robust_depth(C, src, n_iter=8, max_genes=3000, cell_chunk=8192):
     """Source-excluded NB-IRLS robust size factor per cell.
 
     Weighted-median initialization, then alternating updates of per-gene overdispersion phi_g, cell size
     factors s_i and gene shares mu_g with NB weights w_ig = 1 / (1 + phi_g s_i mu_g), on the max_genes most
     abundant non-source genes. Rescaled to the median source-excluded library size.
     C: cells x genes counts (numpy or scipy.sparse); src: source column.
+    Cell-side steps run on blocks of cell_chunk rows (None = one block) and gene-side sums are accumulated
+    over blocks, so memory is bounded by a cell_chunk x max_genes dense block.
     """
     N, P = C.shape
     mask = np.ones(P, dtype=bool)
@@ -42,45 +44,77 @@ def robust_depth(C, src, n_iter=8, max_genes=3000):
     if len(cols) > max_genes:
         top = np.argpartition(gene_tot, -max_genes)[-max_genes:]
         cols, gene_tot = cols[top], gene_tot[top]
-    # float64 IRLS also for float32 input (AnnData X)
-    Cn = np.asarray(C[:, cols].toarray() if sparse.issparse(C) else C[:, cols], dtype=float)
+    step = N if cell_chunk is None else max(int(cell_chunk), 1)
+    blocks = [slice(a, min(a + step, N)) for a in range(0, N, step)]
+
+    def block(b):
+        # float64 IRLS also for float32 input (AnnData X); C order keeps the axis-0 sums identical for
+        # dense (fancy indexing gives F order) and sparse input
+        M = C[b][:, cols]
+        return np.asarray(M.toarray() if sparse.issparse(M) else M, dtype=float, order="C")
 
     mu = gene_tot / np.maximum(gene_tot.sum(), 1.0)
 
-    ref = Cn.mean(0) >= 0.5
+    # gene_tot / N equals the column mean exactly for integer counts
+    ref = gene_tot / N >= 0.5
     if ref.sum() < 10:
-        ref = np.ones(Cn.shape[1], dtype=bool)
-    ratios = Cn[:, ref] / mu[None, ref]
+        ref = np.ones(len(cols), dtype=bool)
     w_ref = mu[ref] / mu[ref].sum()
-    order = np.argsort(ratios, axis=1)
-    r_sorted = np.take_along_axis(ratios, order, axis=1)
-    w_cum = np.cumsum(w_ref[order], axis=1)
-    med_idx = (w_cum >= 0.5).argmax(axis=1)
-    s = r_sorted[np.arange(N), med_idx]
+    s = np.empty(N)
+    for b in blocks:
+        ratios = block(b)[:, ref] / mu[None, ref]
+        order = np.argsort(ratios, axis=1)
+        r_sorted = np.take_along_axis(ratios, order, axis=1)
+        del ratios
+        w_cum = np.cumsum(w_ref[order], axis=1)
+        del order
+        med_idx = (w_cum >= 0.5).argmax(axis=1)
+        del w_cum
+        s[b] = r_sorted[np.arange(len(med_idx)), med_idx]
+        del r_sorted
     s = np.where(s > 0, s, d_safe)
 
     med_s = float(np.median(s))
     if med_s > 0:
         s = s * (med_d / med_s)
-    mu = np.maximum(Cn.sum(0) / max(float(s.sum()), 1.0), 1e-12)
+    mu = np.maximum(gene_tot / max(float(s.sum()), 1.0), 1e-12)
 
+    G = len(cols)
     for _ in range(n_iter):
-        yhat = s[:, None] * mu[None, :]
-        num_phi = ((Cn - yhat) ** 2 - yhat).sum(0)
-        den_phi = (yhat ** 2).sum(0) + 1e-8
+        num_phi, den_phi = np.zeros(G), np.zeros(G)
+        for b in blocks:
+            Cb = block(b)
+            yhat = s[b, None] * mu[None, :]
+            Cb -= yhat
+            Cb **= 2
+            Cb -= yhat
+            num_phi += Cb.sum(0)
+            yhat **= 2
+            den_phi += yhat.sum(0)
+        den_phi += 1e-8
         phi = np.clip(num_phi / den_phi, 0.0, 1e4)
 
-        w = 1.0 / (1.0 + phi[None, :] * yhat)
-        s_num = (w * Cn).sum(1)
-        s_den = (w * mu[None, :]).sum(1)
-        valid_s = (s_den > 1e-12) & (s_num > 0)
-        s = np.where(valid_s, s_num / np.maximum(s_den, 1e-12), s)
-
-        yhat2 = s[:, None] * mu[None, :]
-        w2 = 1.0 / (1.0 + phi[None, :] * yhat2)
-        mu_num = (w2 * Cn).sum(0)
-        mu_den = np.maximum((w2 * s[:, None]).sum(0), 1e-12)
-        mu = np.maximum(mu_num / mu_den, 1e-12)
+        # s_i depends only on its own row; mu_g then uses the updated s_i of the same block
+        mu_num, mu_den = np.zeros(G), np.zeros(G)
+        for b in blocks:
+            Cb = block(b)
+            sb = s[b]
+            w = sb[:, None] * mu[None, :]
+            w *= phi[None, :]
+            w += 1.0
+            np.divide(1.0, w, out=w)
+            s_num = (w * Cb).sum(1)
+            s_den = (w * mu[None, :]).sum(1)
+            valid_s = (s_den > 1e-12) & (s_num > 0)
+            sb = np.where(valid_s, s_num / np.maximum(s_den, 1e-12), sb)
+            np.multiply(sb[:, None], mu[None, :], out=w)
+            w *= phi[None, :]
+            w += 1.0
+            np.divide(1.0, w, out=w)
+            mu_num += (w * Cb).sum(0)
+            mu_den += (w * sb[:, None]).sum(0)
+            s[b] = sb
+        mu = np.maximum(mu_num / np.maximum(mu_den, 1e-12), 1e-12)
 
         med_s = float(np.median(s))
         if med_s > 0:
@@ -247,7 +281,8 @@ def run_pag(data, flex=True, state=True, within=True, depth="robust",
     """Test a source gene against candidate genes.
 
     data: dict with counts (cells x genes, numpy or scipy.sparse), src (source column), cand (candidate
-    columns), sample (biological sample per cell) and, if state, celltype and t_obs (stage covariate).
+    columns), sample (biological sample per cell), and optionally celltype and t_obs (stage covariate).
+    The state covariates present in data are adjusted for; state=False ignores both.
     depth: "robust" | "excl" | "total" | positive length-N array.
     gene_chunk: candidates per block (None = one block). The design and per-sample W'W are shared and
     EB moderation is applied once per order to the s2 of all candidates, so T, p, df and the effect sizes
@@ -261,8 +296,10 @@ def run_pag(data, flex=True, state=True, within=True, depth="robust",
     xs = _col(C, src)
     X = np.log1p(1e4 * xs / d)
     det = (xs > 0).astype(float)
-    BZ = z_basis(data, np.log(d), state=state)
-    BX, n_shape = x_basis(data, X, det, flex=flex, state=state)
+    ct = data.get("celltype") if state else None
+    t = data.get("t_obs") if state else None
+    BZ = z_basis(np.log(d), celltype=ct, t=t)
+    BX, n_shape = x_basis(X, det, flex=flex, celltype=ct, t=t)
     if not within:
         BZ = np.column_stack([np.ones(len(X)), BZ])
 

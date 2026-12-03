@@ -28,24 +28,32 @@ def onehot(c, drop_first=True):
     return M[:, 1:] if drop_first else M
 
 
-def z_basis(data, logd, state=True):
-    """Nuisance design: depth spline, and with state also time spline, cell type and their depth interactions."""
+def z_basis(logd, celltype=None, t=None):
+    """Nuisance design: depth spline, then (when given) time spline, cell type, their depth interactions,
+    and time x cell type."""
     q = np.quantile(logd, [0.05, 0.275, 0.5, 0.725, 0.95])
     cols = [ns_basis(logd, q)]
-    if state:
-        t = data["t_obs"]
-        tq = np.quantile(t, [0.05, 0.275, 0.5, 0.725, 0.95])
-        Bt = ns_basis(t, tq)
-        Oc = onehot(data["celltype"])
-        ld = logd - logd.mean()
-        cols += [Bt, Oc, ld[:, None] * Bt, ld[:, None] * Oc, Bt[:, :1] * Oc]
+    ld = logd - logd.mean()
+    if t is not None:
+        Bt = ns_basis(t, np.quantile(t, [0.05, 0.275, 0.5, 0.725, 0.95]))
+        cols.append(Bt)
+    if celltype is not None:
+        Oc = onehot(celltype)
+        cols.append(Oc)
+    if t is not None:
+        cols.append(ld[:, None] * Bt)
+    if celltype is not None:
+        cols.append(ld[:, None] * Oc)
+    if t is not None and celltype is not None:
+        cols.append(Bt[:, :1] * Oc)
     return standardize(np.column_stack(cols))
 
 
-def x_basis(data, X, detected, flex=True, state=True):
+def x_basis(X, detected, flex=True, celltype=None, t=None):
     """Source design and the number of its leading shape columns.
 
-    Columns: X (linear), detected + spline of X (non-linear shape), X * cell type and X * time (context).
+    Columns: X (linear), detected + spline of X (non-linear shape), then the context terms X * cell type
+    and X * time for the covariates given.
     """
     if not flex:
         return standardize(X[:, None]), 1
@@ -57,8 +65,8 @@ def x_basis(data, X, detected, flex=True, state=True):
         if nl.shape[1] > 0:
             cols.append(nl)
     n_shape = sum(c.shape[1] for c in cols)
-    if state:
-        Oc = onehot(data["celltype"], drop_first=False)
-        t = data["t_obs"] - 0.5
-        cols += [X[:, None] * Oc, (X * t)[:, None]]
+    if celltype is not None:
+        cols.append(X[:, None] * onehot(celltype, drop_first=False))
+    if t is not None:
+        cols.append((X * (t - 0.5))[:, None])
     return standardize(np.column_stack(cols)), n_shape

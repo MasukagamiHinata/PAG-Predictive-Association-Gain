@@ -22,12 +22,10 @@ def run_pag_anndata(adata, source_gene, sample_key, celltype_key=None, time_key=
                     candidate_genes=None, layer=None, depth="robust", gene_chunk=400, **kwargs):
     """Run PAG of source_gene against candidate genes on raw counts in adata.X or adata.layers[layer].
 
-    State adjustment (cell type and time) needs both celltype_key and time_key; with neither, state=False.
+    Cell type and time are adjusted for when their keys are given.
     Candidates with zero total count are not tested and get NaN rows; q_bh is BH over tested candidates.
     kwargs are passed to run_pag. Returns a DataFrame indexed by candidate gene.
     """
-    if (celltype_key is None) != (time_key is None):
-        raise ValueError("give both celltype_key and time_key, or neither")
     M = adata.layers[layer] if layer is not None else adata.X
     if not (sparse.issparse(M) or isinstance(M, np.ndarray)):
         raise TypeError("counts must be a numpy array or scipy.sparse matrix")
@@ -43,13 +41,13 @@ def run_pag_anndata(adata, source_gene, sample_key, celltype_key=None, time_key=
     tested = np.asarray(M.sum(0)).ravel()[cols] > 0
     obs = adata.obs
     data = dict(counts=M, src=src, cand=cols[tested], sample=obs[sample_key].to_numpy())
-    state = celltype_key is not None
-    if state:
-        t = obs[time_key].to_numpy(dtype=float)
-        if np.isnan(t).any():
+    if celltype_key is not None:
+        data["celltype"] = obs[celltype_key].astype(str).to_numpy()
+    if time_key is not None:
+        data["t_obs"] = obs[time_key].to_numpy(dtype=float)
+        if np.isnan(data["t_obs"]).any():
             raise ValueError(f"NaN in obs[{time_key!r}]")
-        data.update(celltype=obs[celltype_key].astype(str).to_numpy(), t_obs=t)
-    o = run_pag(data, state=state, depth=depth, gene_chunk=gene_chunk, **kwargs)
+    o = run_pag(data, depth=depth, gene_chunk=gene_chunk, **kwargs)
 
     df = pd.DataFrame(np.nan, index=genes, columns=COLUMNS[:-1])
     for k in COLUMNS[:-1]:

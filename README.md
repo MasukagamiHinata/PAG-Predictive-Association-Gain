@@ -32,15 +32,15 @@ data = dict(counts=C,          # cells x genes counts, numpy or scipy.sparse
             src=0,             # source column
             cand=cand_cols,    # candidate columns
             sample=sample,     # biological sample per cell
-            celltype=celltype, # cell type per cell
-            t_obs=t)           # stage covariate per cell, not derived from the tested genes
-d = robust_depth(C, 0)         # optional: compute once and reuse
+            celltype=celltype, # optional: cell type per cell
+            t_obs=t)           # optional: stage covariate per cell, not derived from the tested genes
+d = robust_depth(C, 0)         # optional: compute once and reuse; cell_chunk bounds memory
 out = run_pag(data, depth=d, gene_chunk=400)
 ```
 
 `depth` is `"robust"` (default), `"excl"` (library size without the source), `"total"`, or a positive per-cell array.
 `gene_chunk` bounds memory by processing candidates in blocks; use a multiple of 8 for results bit-identical to `gene_chunk=None`.
-Without cell type and time, use `run_pag(data, state=False)` or omit both keys in `run_pag_anndata`; state confounding is then not adjusted.
+Cell type and time are each optional: the covariates present are adjusted for (`celltype_key` / `time_key` in `run_pag_anndata`). With neither, or with `run_pag(data, state=False)`, state confounding is not adjusted.
 
 ## Output columns
 
